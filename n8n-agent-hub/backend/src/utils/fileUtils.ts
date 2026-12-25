@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { exec } from 'child_process';
+import { execFile } from 'child_process';
 
 /**
  * Get the user's home directory in a cross-platform way
@@ -124,43 +124,40 @@ export const createDirectory = async (dirPath: string): Promise<boolean> => {
 };
 
 /**
- * Move file safely (handles cases like cross-device moves)
+ * Move a file, replacing any file at the target path.
+ * Across filesystems the copy is completed beside the target before it takes
+ * the target's name, so a failed copy loses neither file.
  */
 export const moveFile = async (
   sourcePath: string,
-  targetPath: string,
-  options: { overwrite?: boolean } = {}
-): Promise<boolean> => {
-  const { overwrite = false } = options;
-  
+  targetPath: string
+): Promise<void> => {
   try {
-    // Check if target exists
-    if (fs.existsSync(targetPath) && !overwrite) {
-      return false;
-    }
-    
-    // Try rename (fastest method), but it can fail for cross-device moves
-    try {
-      await fs.promises.rename(sourcePath, targetPath);
-      return true;
-    } catch (error) {
-      // If rename fails, try copy+delete method
-      await fs.promises.copyFile(sourcePath, targetPath);
-      await fs.promises.unlink(sourcePath);
-      return true;
-    }
+    await fs.promises.rename(sourcePath, targetPath);
+    return;
   } catch (error) {
-    console.error(`Error moving file from ${sourcePath} to ${targetPath}:`, error);
-    return false;
+    if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error;
   }
+  
+  const partialPath = `${targetPath}.partial-${process.pid}`;
+  try {
+    const { atime, mtime } = await fs.promises.stat(sourcePath);
+    await fs.promises.copyFile(sourcePath, partialPath);
+    await fs.promises.utimes(partialPath, atime, mtime);
+    await fs.promises.rename(partialPath, targetPath);
+  } catch (error) {
+    await fs.promises.rm(partialPath, { force: true });
+    throw error;
+  }
+  await fs.promises.unlink(sourcePath);
 };
 
 /**
- * Execute a shell command asynchronously
+ * Run a program without a shell, so arguments are never interpreted
  */
-export const executeCommand = (command: string): Promise<string> => {
+export const executeCommand = (file: string, args: string[]): Promise<string> => {
   return new Promise((resolve, reject) => {
-    exec(command, (error, stdout, stderr) => {
+    execFile(file, args, (error, stdout, stderr) => {
       if (error) {
         reject(error);
       } else {
@@ -175,7 +172,7 @@ export const executeCommand = (command: string): Promise<string> => {
  */
 export const isGitHubCLIAvailable = async (): Promise<boolean> => {
   try {
-    await executeCommand('gh --version');
+    await executeCommand('gh', ['--version']);
     return true;
   } catch (error) {
     return false;

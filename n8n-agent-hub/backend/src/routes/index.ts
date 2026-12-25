@@ -4,13 +4,18 @@ import userRoutes from './userRoutes';
 import authRoutes from './authRoutes';
 import { processMessage, organizeFiles, searchFiles } from '../controllers/aiConversationController';
 import { executeCommand, isGitHubCLIAvailable } from '../utils/fileUtils';
+import { authenticateJWT } from '../middleware/auth';
 
 const router = express.Router();
 
 // Public routes
 router.use('/auth', authRoutes);
+router.get('/health', (req, res) => {
+  res.status(200).json({ status: 'ok', timestamp: new Date().toISOString() });
+});
 
 // Protected routes
+router.use(authenticateJWT);
 router.use('/agents', agentRoutes);
 router.use('/users', userRoutes);
 
@@ -40,23 +45,24 @@ router.post('/github/push', async (req, res) => {
     // Create and push to repository
     try {
       // Check if repo exists
-      const repoExists = await executeCommand(`gh repo view ${repoName} --json name 2>/dev/null`);
+      const repoExists = await executeCommand('gh', ['repo', 'view', '--json', 'name', '--', String(repoName)])
+        .then(() => true, () => false);
       
-      if (!repoExists || repoExists.includes('not found')) {
+      if (!repoExists) {
         // Create repo if it doesn't exist
-        await executeCommand(`gh repo create ${repoName} --public --source=. --remote=origin`);
+        await executeCommand('gh', ['repo', 'create', '--public', '--source=.', '--remote=origin', '--', String(repoName)]);
       }
       
       // Add files
-      await executeCommand('git add .');
+      await executeCommand('git', ['add', '.']);
       
       // Commit
       const commitMessage = message || 'Update files via File Organizer AI';
-      await executeCommand(`git commit -m "${commitMessage}"`);
+      await executeCommand('git', ['commit', '-m', String(commitMessage)]);
       
       // Push to specified branch or default
       const pushBranch = branch || 'main';
-      await executeCommand(`git push origin ${pushBranch}`);
+      await executeCommand('git', ['push', 'origin', '--', String(pushBranch)]);
       
       res.json({ 
         success: true, 
@@ -78,11 +84,6 @@ router.post('/github/push', async (req, res) => {
       error: error instanceof Error ? error.message : 'Unknown error'
     });
   }
-});
-
-// Health check route
-router.get('/health', (req, res) => {
-  res.status(200).json({ status: 'ok', timestamp: new Date().toISOString() });
 });
 
 export default router; 

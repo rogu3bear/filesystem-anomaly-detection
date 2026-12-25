@@ -40,8 +40,9 @@ class N8nService {
         password: this.password
       });
 
-      this.authToken = response.data.token;
-      return this.authToken;
+      const token: string = response.data.token;
+      this.authToken = token;
+      return token;
     } catch (error) {
       console.error('Failed to authenticate with n8n API:', error);
       throw new Error('Failed to authenticate with n8n API');
@@ -188,7 +189,7 @@ class N8nService {
           position: [500, 500]
         }
       ],
-      connections: {
+      connections: <N8nWorkflow['connections']>{
         Webhook: {
           main: [
             [

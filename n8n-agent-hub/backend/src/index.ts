@@ -10,7 +10,6 @@ import path from 'path';
 import fs from 'fs';
 import bodyParser from 'body-parser';
 import { spawn } from 'child_process';
-import authMiddleware from './middleware/auth';
 
 // Load environment variables
 dotenv.config();
@@ -189,6 +188,9 @@ if (isSetupMode) {
         env: { ...process.env, N8N_BASIC_AUTH_ACTIVE: 'false' }
       });
       
+      // Without a listener a failed launch would crash this server
+      n8nProcess.on('error', (error) => console.error('n8n start error:', error.message));
+      
       // Detach the process so it continues running after this process exits
       n8nProcess.unref();
       
@@ -251,6 +253,11 @@ if (isSetupMode) {
         }
       });
       
+      // Emitted when npm itself cannot be run; without a listener it would crash this server
+      installProcess.on('error', (error) => {
+        errorOutput += error.message;
+      });
+      
       installProcess.on('close', (code) => {
         if (code === 0) {
           // If installed locally, add to PATH
@@ -295,10 +302,7 @@ if (isSetupMode) {
   });
 } else {
   // Normal mode - connect to MongoDB and use auth
-  // Use authentication middleware for API routes in normal mode
-  app.use('/api', authMiddleware);
-  
-  // API routes
+  // API routes (the router authenticates everything except /auth and /health)
   app.use('/api', routes);
   
   // Serve React app for all other routes

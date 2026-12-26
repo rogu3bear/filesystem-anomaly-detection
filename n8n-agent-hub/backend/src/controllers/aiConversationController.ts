@@ -1,8 +1,7 @@
 import { Request, Response } from 'express';
 import fs from 'fs';
 import path from 'path';
-import { execSync } from 'child_process';
-import { getHomeDir } from '../utils/fileUtils';
+import { getHomeDir, moveFile } from '../utils/fileUtils';
 
 // Define File type for organization operations
 interface FileCategory {
@@ -157,45 +156,44 @@ export const organizeFiles = async (req: Request, res: Response): Promise<void> 
     for (const file of files) {
       const sourcePath = path.join(sourceDir, file);
       
-      // Skip directories
-      if (fs.statSync(sourcePath).isDirectory()) {
-        results.skipped++;
-        continue;
-      }
-      
-      // Identify category
-      const category = identifyFileCategory(file);
-      
-      // Create category directory if it doesn't exist
-      const categoryDir = path.join(targetDir, category);
-      if (!fs.existsSync(categoryDir)) {
-        fs.mkdirSync(categoryDir, { recursive: true });
-      }
-      
-      const targetPath = path.join(categoryDir, file);
-      
+      // One bad entry must not abort the run: files before it have already moved
       try {
-        // Handle file already exists
-        if (fs.existsSync(targetPath)) {
-          if (options?.overwrite) {
-            fs.unlinkSync(targetPath); // Delete existing file
-          } else {
-            const ext = path.extname(file);
-            const baseName = path.basename(file, ext);
-            const timestamp = Date.now();
-            const newFile = `${baseName}_${timestamp}${ext}`;
-            fs.renameSync(sourcePath, path.join(categoryDir, newFile));
-            
-            results.details.push({
-              file,
-              category,
-              action: 'renamed',
-              newName: newFile
-            });
-          }
+        // Only move regular files. lstat does not follow links, so a dangling
+        // symlink is skipped instead of throwing.
+        if (!fs.lstatSync(sourcePath).isFile()) {
+          results.skipped++;
+          continue;
+        }
+        
+        // Identify category
+        const category = identifyFileCategory(file);
+        const categoryDir = path.join(targetDir, category);
+        const targetPath = path.join(categoryDir, file);
+        
+        // Already in place (the source is one of the category directories)
+        if (path.resolve(sourcePath) === path.resolve(targetPath)) {
+          results.skipped++;
+          continue;
+        }
+        
+        fs.mkdirSync(categoryDir, { recursive: true });
+        
+        // Keep an existing file unless the caller asked to overwrite it
+        if (fs.existsSync(targetPath) && !options?.overwrite) {
+          const ext = path.extname(file);
+          const baseName = path.basename(file, ext);
+          const timestamp = Date.now();
+          const newFile = `${baseName}_${timestamp}${ext}`;
+          await moveFile(sourcePath, path.join(categoryDir, newFile));
+          
+          results.details.push({
+            file,
+            category,
+            action: 'renamed',
+            newName: newFile
+          });
         } else {
-          // Move file
-          fs.renameSync(sourcePath, targetPath);
+          await moveFile(sourcePath, targetPath);
           
           results.details.push({
             file,
@@ -277,11 +275,23 @@ function searchInDirectory(dir: string, query: string, recursive: boolean): any[
   
   for (const file of files) {
     const fullPath = path.join(dir, file);
-    const stats = fs.statSync(fullPath);
+    let stats: fs.Stats;
     
-    if (stats.isDirectory() && recursive) {
-      results.push(...searchInDirectory(fullPath, query, recursive));
-    } else if (stats.isFile() && file.toLowerCase().includes(query.toLowerCase())) {
+    // Skip what cannot be read (dangling links, protected directories) and do
+    // not descend through symlinks, which can point back up the tree.
+    try {
+      stats = fs.statSync(fullPath);
+      if (stats.isDirectory() && recursive) {
+        if (!fs.lstatSync(fullPath).isSymbolicLink()) {
+          results.push(...searchInDirectory(fullPath, query, recursive));
+        }
+        continue;
+      }
+    } catch (error) {
+      continue;
+    }
+    
+    if (stats.isFile() && file.toLowerCase().includes(query.toLowerCase())) {
       results.push({
         name: file,
         path: fullPath,
@@ -375,7 +385,7 @@ What would you like me to help you with today?`,
     return {
       intent: 'acknowledgment',
       responseText: `You're welcome! Is there anything else I can help you with?`,
-      suggestedActions: ['Organize more files', 'Search for something', 'No, that's all']
+      suggestedActions: ['Organize more files', 'Search for something', "No, that's all"]
     };
   }
   
